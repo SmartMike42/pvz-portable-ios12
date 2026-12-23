@@ -829,6 +829,10 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 	if (data->mBitsChangedCount != theImage->mBitsChangedCount) return false;
 	if (data->mPixelFormat != PixelFormat_A8R8G8B8 && !theImage->mFilePath.empty()) return false;
 
+	// The screen is not framebuffer 0 on iOS (SDL renders into its own FBO), so restore the previous binding.
+	GLint aPrevFbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &aPrevFbo);
+
 	for (int row = 0; row < data->mTexVecHeight; row++)
 	{
 		for (int col = 0; col < data->mTexVecWidth; col++)
@@ -850,14 +854,14 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 
 			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			{
-				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(aPrevFbo));
 				return false;
 			}
 
 			std::vector<uint32_t> buf(w * h);
 			glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
 
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(aPrevFbo));
 
 			uint32_t* dst = theImage->GetBits() + offy * theImage->GetWidth() + offx;
 			const uint32_t* src = buf.data();
