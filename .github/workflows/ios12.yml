@@ -1,0 +1,92 @@
+name: iOS 12 build
+on:
+  push:
+    branches: [ios12]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios12:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      LLVM_VERSION: "20.1.8"
+      PREFIX: /tmp/libcxx-ios12
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+    - name: Tools
+      run: |
+        xcodebuild -version
+        clang --version
+        command -v ninja || brew install ninja
+    - name: Cache libc++
+      id: libcxx
+      uses: actions/cache@v6
+      with:
+        path: /tmp/libcxx-ios12
+        key: libcxx-ios12-${{ env.LLVM_VERSION }}-v1
+    - name: Build static libc++ for iOS 12
+      if: steps.libcxx.outputs.cache-hit != 'true'
+      run: |
+        git clone -q --depth 1 -b "llvmorg-$LLVM_VERSION" https://github.com/llvm/llvm-project /tmp/llvm
+        cmake -G Ninja -S /tmp/llvm/runtimes -B /tmp/llvm-build \
+          -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX \
+          -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+          -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+          -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXX_ENABLE_STATIC=ON \
+          -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_STATIC=ON \
+          -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
+          -DLIBCXX_HERMETIC_STATIC_LIBRARY=ON -DLIBCXXABI_HERMETIC_STATIC_LIBRARY=ON \
+          -DLIBCXX_ABI_NAMESPACE=__pvz \
+          -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
+          -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_TESTS=OFF
+        ninja -C /tmp/llvm-build install-cxx install-cxxabi
+        ls -l $PREFIX/lib
+    - name: Cache vcpkg packages
+      uses: actions/cache@v6
+      with:
+        path: vcpkg-cache
+        key: vcpkg-ios12-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'CMake/triplets/arm64-ios.cmake') }}
+    - uses: lukka/run-vcpkg@v11
+      with:
+        vcpkgJsonGlob: vcpkg.json
+    - name: Build game
+      run: |
+        mkdir -p "$GITHUB_WORKSPACE/vcpkg-cache"
+        export VCPKG_BINARY_SOURCES="clear;files,$GITHUB_WORKSPACE/vcpkg-cache,readwrite"
+        cmake -B build-ios -G Xcode \
+          -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake \
+          -DVCPKG_OVERLAY_TRIPLETS=$GITHUB_WORKSPACE/CMake/triplets \
+          -DVCPKG_TARGET_TRIPLET=arm64-ios \
+          -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DLOW_MEMORY=ON \
+          -DCMAKE_CXX_FLAGS="-nostdinc++ -isystem $PREFIX/include/c++/v1" \
+          -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ $PREFIX/lib/libc++.a $PREFIX/lib/libc++abi.a"
+        cmake --build build-ios --config Release -- -sdk iphoneos CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=NO
+    - name: Package and check
+      run: |
+        APP=$(find build-ios -name pvz-portable.app -path '*Release*' | head -1)
+        mkdir -p dist/Payload && cp -R "$APP" dist/Payload/
+        BIN=dist/Payload/pvz-portable.app/pvz-portable
+        otool -L $BIN
+        otool -l $BIN | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN'
+        plutil -p dist/Payload/pvz-portable.app/Info.plist | grep -i minimum
+        if otool -L $BIN | grep -q 'libc++\.1'; then echo "::warning::still links system libc++"; fi
+        codesign -f -s - dist/Payload/pvz-portable.app
+        cd dist && zip -qry pvz-portable-ios12.ipa Payload && rm -rf Payload
+    - uses: actions/upload-artifact@v7
+      with:
+        name: pvz-portable-ios12
+        path: dist/
+    - name: Upload logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: logs
+        path: |
+          /Users/runner/**/vcpkg/buildtrees/**/*.log
+          ${{ github.workspace }}/vcpkg/buildtrees/**/*.log
