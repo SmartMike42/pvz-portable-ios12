@@ -7,7 +7,11 @@ permissions:
   contents: read
 jobs:
   ios12:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       LLVM_VERSION: "20.1.8"
@@ -50,7 +54,7 @@ jobs:
       uses: actions/cache@v6
       with:
         path: vcpkg-cache
-        key: vcpkg-ios12-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'CMake/triplets/arm64-ios.cmake') }}
+        key: vcpkg-ios12-${{ matrix.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'CMake/triplets/arm64-ios.cmake') }}
     - uses: lukka/run-vcpkg@v11
       with:
         vcpkgJsonGlob: vcpkg.json
@@ -80,13 +84,13 @@ jobs:
         cd dist && zip -qry pvz-portable-ios12.ipa Payload && rm -rf Payload
     - uses: actions/upload-artifact@v7
       with:
-        name: pvz-portable-ios12
+        name: pvz-portable-ios12-${{ matrix.os }}
         path: dist/
     - name: Upload logs on failure
       if: failure()
       uses: actions/upload-artifact@v7
       with:
-        name: logs
+        name: logs-${{ matrix.os }}
         path: |
           /Users/runner/**/vcpkg/buildtrees/**/*.log
           ${{ github.workspace }}/vcpkg/buildtrees/**/*.log
